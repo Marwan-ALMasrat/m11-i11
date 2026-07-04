@@ -42,12 +42,52 @@ def load_fixture():
 
 def run() -> Tuple[float, list]:
     """Run the harness end-to-end. Returns (grounding_rate, per_question_results)."""
-    # TODO: implement per the methodology.
-    # Steps:
-    #   1. Load the fixture.
-    #   2. For each question, POST /rag/answer with the question and k.
-    #   3. Check is_decline first; if True, exclude from denominator.
-    #   4. Otherwise, gather the candidate_ids from the response's
-    #      `retrieved` field, call lib.grounding_scorer.is_grounded.
-    #   5. Aggregate grounding_rate = grounded / (total - declined).
-    raise NotImplementedError
+    fixture = load_fixture()
+    per_question_results = []
+    grounded = 0
+    answered = 0
+
+    for item in fixture:
+        qid = item["question_id"]
+        question = item["question"]
+        k = item.get("k", 4)
+
+        r = httpx.post(
+            f"{API_URL}/rag/answer",
+            json={"question": question, "k": k},
+            timeout=60.0,
+        )
+        r.raise_for_status()
+        response = r.json()
+
+        if is_decline(response):
+            per_question_results.append({
+                "question_id": qid,
+                "status": "declined",
+                "grounded": False,
+                "pass": False,
+            })
+            continue
+
+        answered += 1
+        candidate_ids = {
+            entry["chunk_id"]
+            for entry in response.get("retrieved", [])
+        }
+        result = is_grounded(response, candidate_ids)
+        if result:
+            grounded += 1
+
+        per_question_results.append({
+            "question_id": qid,
+            "status": "grounded" if result else "not grounded",
+            "grounded": result,
+            "pass": result,
+        })
+
+    if answered == 0:
+        grounding_rate = 0.0
+    else:
+        grounding_rate = grounded / answered
+
+    return grounding_rate, per_question_results
