@@ -40,13 +40,66 @@ def load_fixture():
 
 def run() -> Tuple[float, list]:
     """Run the harness end-to-end. Returns (exact_match_rate, per_question_results)."""
-    # TODO: implement per the methodology.
-    # Steps:
-    #   1. Load the fixture.
-    #   2. For each question, POST /kg/query with {"question": q}.
-    #   3. If the response is 422 with UnsupportedQueryError, mark the question
-    #      "excluded" -- do not count it in the denominator.
-    #   4. Otherwise, read the returned cypher field, normalize both predicted
-    #      and gold via lib.cypher_normalizer.normalize_cypher, compare.
-    #   5. Aggregate exact-match rate = matched / (total - excluded).
-    raise NotImplementedError
+    fixture = load_fixture()
+    per_question_results = []
+    matched = 0
+    supported = 0
+
+    for item in fixture:
+        qid = item["question_id"]
+        question = item["question"]
+        gold_cypher = item["gold_cypher"]
+
+        try:
+            r = httpx.post(
+                f"{API_URL}/kg/query",
+                json={"question": question},
+                timeout=30.0,
+            )
+            if r.status_code == 422:
+                per_question_results.append({
+                    "question_id": qid,
+                    "gold_cypher": gold_cypher[:60],
+                    "predicted_cypher": "(422 excluded)",
+                    "match": "excluded",
+                    "pass": False,
+                })
+                continue
+
+            r.raise_for_status()
+            predicted_cypher = r.json().get("cypher", "")
+            norm_pred = normalize_cypher(predicted_cypher)
+            norm_gold = normalize_cypher(gold_cypher)
+            is_match = norm_pred == norm_gold
+            supported += 1
+            if is_match:
+                matched += 1
+            per_question_results.append({
+                "question_id": qid,
+                "gold_cypher": gold_cypher[:60],
+                "predicted_cypher": predicted_cypher[:60],
+                "match": str(is_match),
+                "pass": is_match,
+            })
+
+        except httpx.HTTPStatusError as exc:
+            supported += 1
+            per_question_results.append({
+                "question_id": qid,
+                "gold_cypher": gold_cypher[:60],
+                "predicted_cypher": f"http error {exc.response.status_code}",
+                "match": "False",
+                "pass": False,
+            })
+        except Exception as exc:
+            supported += 1
+            per_question_results.append({
+                "question_id": qid,
+                "gold_cypher": gold_cypher[:60],
+                "predicted_cypher": f"error: {exc}",
+                "match": "False",
+                "pass": False,
+            })
+
+    em_rate = matched / supported if supported > 0 else 0.0
+    return em_rate, per_question_results
